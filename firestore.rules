@@ -1,0 +1,817 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Identity & Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'ujwal.0251mba453@dgu.ac.in';
+    }
+
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserRole() {
+      return userDocExists()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
+        : 'CUSTOMER';
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (isVerified() && getUserRole() == 'SUPER_ADMIN');
+    }
+
+    function isManagerOrAbove() {
+      return isSuperAdmin() || (isVerified() && getUserRole() == 'MANAGER');
+    }
+
+    function isStaffOrAbove() {
+      return isManagerOrAbove() || (isVerified() && getUserRole() == 'STAFF');
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccount(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'membershipLevel', 'loyaltyPoints', 'ageVerified', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'membershipLevel', 'loyaltyPoints', 'ageVerified', 'birthYear', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['SUPER_ADMIN', 'MANAGER', 'STAFF', 'CUSTOMER']
+        && data.membershipLevel in ['Bronze', 'Silver', 'Gold', 'Black Obsidian']
+        && data.loyaltyPoints is number && data.loyaltyPoints >= 0
+        && data.ageVerified is bool
+        && (!('birthYear' in data) || (data.birthYear is number && data.birthYear >= 1900 && data.birthYear <= 2026))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'address', 'dob', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() <= 200
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 32))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 300))
+        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 20))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomerProfile(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'segment', 'membershipLevel', 'loyaltyPoints', 'visitCount', 'totalSpend', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'segment', 'membershipLevel', 'loyaltyPoints', 'visitCount', 'totalSpend', 'preferences', 'lastVisitAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.segment in ['New', 'Regular', 'Premium', 'Inactive']
+        && data.membershipLevel in ['Bronze', 'Silver', 'Gold', 'Black Obsidian']
+        && data.loyaltyPoints is number && data.loyaltyPoints >= 0
+        && data.visitCount is number && data.visitCount >= 0
+        && data.totalSpend is number && data.totalSpend >= 0
+        && (!('preferences' in data) || (data.preferences is string && data.preferences.size() <= 500))
+        && (!('lastVisitAt' in data) || data.lastVisitAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployee(data) {
+      return data.keys().hasAll(['employeeId', 'fullName', 'designation', 'shift', 'attendanceStatus', 'monthlySalary', 'performanceScore', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['employeeId', 'fullName', 'designation', 'shift', 'attendanceStatus', 'monthlySalary', 'performanceScore', 'userUid', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.employeeId)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.designation in ['General Manager', 'Bar Manager', 'Bartender', 'Head Chef', 'Assistant Chef', 'Waiter', 'Cashier', 'Receptionist', 'Security Staff', 'Housekeeping', 'Marketing Executive']
+        && data.shift is string && data.shift.size() >= 1 && data.shift.size() <= 64
+        && data.attendanceStatus in ['On Duty', 'Off Duty', 'On Leave']
+        && data.monthlySalary is number && data.monthlySalary >= 0
+        && data.performanceScore is number && data.performanceScore >= 0 && data.performanceScore <= 100
+        && (!('userUid' in data) || (data.userUid is string && data.userUid.size() <= 128))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['slug', 'name', 'group', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['slug', 'name', 'group', 'sortOrder', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.slug)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.group in ['Alcoholic', 'Non-Alcoholic', 'Food']
+        && data.sortOrder is number
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBeverage(data) {
+      return data.keys().hasAll(['name', 'isAlcoholic', 'category', 'subCategory', 'description', 'price', 'taxRate', 'size', 'available', 'isActive', 'abv', 'stockQuantity', 'isBestseller', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'isAlcoholic', 'category', 'subCategory', 'imageUrl', 'description', 'price', 'costPrice', 'taxRate', 'size', 'available', 'isActive', 'abv', 'ingredients', 'allergens', 'stockQuantity', 'isBestseller', 'isHappyHour', 'isTodaysSpecial', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.isAlcoholic is bool
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 64
+        && data.subCategory is string && data.subCategory.size() >= 1 && data.subCategory.size() <= 64
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && data.description is string && data.description.size() <= 600
+        && data.price is number && data.price >= 0
+        && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0))
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100
+        && data.size is string && data.size.size() <= 40
+        && data.available is bool
+        && data.isActive is bool
+        && data.abv is number && data.abv >= 0 && data.abv <= 100
+        && (!('ingredients' in data) || (data.ingredients is string && data.ingredients.size() <= 400))
+        && (!('allergens' in data) || (data.allergens is string && data.allergens.size() <= 200))
+        && data.stockQuantity is number && data.stockQuantity >= 0
+        && data.isBestseller is bool
+        && (!('isHappyHour' in data) || data.isHappyHour is bool)
+        && (!('isTodaysSpecial' in data) || data.isTodaysSpecial is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFoodItem(data) {
+      return data.keys().hasAll(['name', 'category', 'dietary', 'description', 'price', 'taxRate', 'available', 'isActive', 'stockQuantity', 'isBestseller', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'dietary', 'imageUrl', 'description', 'price', 'costPrice', 'taxRate', 'portionSize', 'available', 'isActive', 'ingredients', 'allergens', 'stockQuantity', 'isBestseller', 'isTodaysSpecial', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['Starters', 'Main Course', 'Snacks', 'Desserts']
+        && data.dietary in ['Vegetarian', 'Non-Vegetarian', 'Vegan']
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500))
+        && data.description is string && data.description.size() <= 600
+        && data.price is number && data.price >= 0
+        && (!('costPrice' in data) || (data.costPrice is number && data.costPrice >= 0))
+        && data.taxRate is number && data.taxRate >= 0 && data.taxRate <= 100
+        && (!('portionSize' in data) || (data.portionSize is string && data.portionSize.size() <= 60))
+        && data.available is bool
+        && data.isActive is bool
+        && (!('ingredients' in data) || (data.ingredients is string && data.ingredients.size() <= 400))
+        && (!('allergens' in data) || (data.allergens is string && data.allergens.size() <= 200))
+        && data.stockQuantity is number && data.stockQuantity >= 0
+        && data.isBestseller is bool
+        && (!('isTodaysSpecial' in data) || data.isTodaysSpecial is bool)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data) {
+      return data.keys().hasAll(['sku', 'name', 'kind', 'sourceId', 'price', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sku', 'name', 'kind', 'sourceId', 'price', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.sku)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.kind in ['beverage', 'food']
+        && data.sourceId is string && data.sourceId.size() >= 1 && data.sourceId.size() <= 128
+        && data.price is number && data.price >= 0
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['orderNumber', 'customerId', 'customerName', 'source', 'status', 'paymentMethod', 'paymentStatus', 'subtotal', 'discount', 'taxTotal', 'grandTotal', 'containsAlcohol', 'ageVerified', 'itemCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['orderNumber', 'customerId', 'customerName', 'tableNumber', 'source', 'status', 'paymentMethod', 'paymentStatus', 'subtotal', 'discount', 'taxTotal', 'grandTotal', 'containsAlcohol', 'ageVerified', 'itemCount', 'notes', 'createdAt', 'updatedAt'])
+        && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 40
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && (!('tableNumber' in data) || (data.tableNumber is string && data.tableNumber.size() <= 40))
+        && data.source in ['Customer App', 'POS Terminal']
+        && data.status in ['Placed', 'Confirmed', 'Preparing', 'Ready', 'Served', 'Completed', 'Cancelled', 'Refunded']
+        && data.paymentMethod in ['Cash', 'UPI', 'Card', 'Online Gateway']
+        && data.paymentStatus in ['Pending', 'Paid', 'Refunded']
+        && data.subtotal is number && data.subtotal >= 0
+        && data.discount is number && data.discount >= 0
+        && data.taxTotal is number && data.taxTotal >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && data.containsAlcohol is bool
+        && data.ageVerified is bool
+        && data.itemCount is number && data.itemCount >= 1
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidOrderItem(data) {
+      return data.keys().hasAll(['orderId', 'customerId', 'productId', 'productName', 'kind', 'unitPrice', 'quantity', 'taxAmount', 'lineTotal', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'customerId', 'productId', 'productName', 'kind', 'unitPrice', 'quantity', 'taxAmount', 'lineTotal', 'createdAt'])
+        && isValidId(data.orderId)
+        && isValidId(data.customerId)
+        && data.productId is string && data.productId.size() >= 1 && data.productId.size() <= 128
+        && data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120
+        && data.kind in ['beverage', 'food']
+        && data.unitPrice is number && data.unitPrice >= 0
+        && data.quantity is number && data.quantity >= 1
+        && data.taxAmount is number && data.taxAmount >= 0
+        && data.lineTotal is number && data.lineTotal >= 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidTable(data) {
+      return data.keys().hasAll(['tableCode', 'category', 'capacity', 'zone', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['tableCode', 'category', 'capacity', 'zone', 'status', 'minimumSpend', 'isActive', 'createdAt', 'updatedAt'])
+        && isValidId(data.tableCode)
+        && data.category in ['Regular', 'Premium', 'VIP', 'Couple Seating', 'Group Seating', 'Private Party', 'Outdoor Seating', 'Rooftop Seating']
+        && data.capacity is number && data.capacity >= 1 && data.capacity <= 50
+        && data.zone is string && data.zone.size() <= 64
+        && data.status in ['Available', 'Reserved', 'Occupied', 'Maintenance']
+        && (!('minimumSpend' in data) || (data.minimumSpend is number && data.minimumSpend >= 0))
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReservation(data) {
+      return data.keys().hasAll(['customerId', 'customerName', 'tableId', 'tableCode', 'seatingCategory', 'date', 'timeSlot', 'slotKey', 'guests', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['customerId', 'customerName', 'tableId', 'tableCode', 'seatingCategory', 'date', 'timeSlot', 'slotKey', 'guests', 'specialRequests', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && isValidId(data.tableId)
+        && data.tableCode is string && data.tableCode.size() >= 1 && data.tableCode.size() <= 24
+        && data.seatingCategory in ['Regular', 'Premium', 'VIP', 'Couple Seating', 'Group Seating', 'Private Party', 'Outdoor Seating', 'Rooftop Seating']
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.timeSlot is string && data.timeSlot.size() >= 1 && data.timeSlot.size() <= 32
+        && data.slotKey is string && data.slotKey.size() >= 1 && data.slotKey.size() <= 160
+        && data.guests is number && data.guests >= 1 && data.guests <= 50
+        && (!('specialRequests' in data) || (data.specialRequests is string && data.specialRequests.size() <= 400))
+        && data.status in ['Confirmed', 'Seated', 'Completed', 'Cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll(['title', 'eventType', 'description', 'date', 'timing', 'entryPrice', 'capacity', 'bookedCount', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'eventType', 'bannerUrl', 'description', 'date', 'timing', 'entryPrice', 'capacity', 'bookedCount', 'status', 'isActive', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.eventType in ['DJ Nights', 'Live Music', 'Bollywood Nights', 'EDM Nights', 'Karaoke', 'Ladies\' Night', 'Weekend Parties', 'New Year Celebrations', 'Birthday Parties', 'Corporate Events', 'Private Parties', 'Sports Screenings']
+        && (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 500))
+        && data.description is string && data.description.size() <= 800
+        && data.date is string && data.date.size() <= 32
+        && data.timing is string && data.timing.size() <= 64
+        && data.entryPrice is number && data.entryPrice >= 0
+        && data.capacity is number && data.capacity >= 1
+        && data.bookedCount is number && data.bookedCount >= 0
+        && data.status in ['Open', 'Limited', 'Sold Out', 'Completed', 'Cancelled']
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInventory(data) {
+      return data.keys().hasAll(['sku', 'name', 'category', 'unit', 'quantity', 'minThreshold', 'unitCost', 'wastageCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['sku', 'name', 'category', 'unit', 'quantity', 'minThreshold', 'unitCost', 'supplierId', 'expiryDate', 'wastageCount', 'createdAt', 'updatedAt'])
+        && isValidId(data.sku)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.category in ['Alcoholic Beverages', 'Non-Alcoholic Beverages', 'Food Ingredients', 'Cocktail Ingredients', 'Mocktail Ingredients', 'Bottles', 'Bar Equipment', 'Packaging Materials']
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32
+        && data.quantity is number && data.quantity >= 0
+        && data.minThreshold is number && data.minThreshold >= 0
+        && data.unitCost is number && data.unitCost >= 0
+        && (!('supplierId' in data) || (data.supplierId is string && data.supplierId.size() <= 128))
+        && (!('expiryDate' in data) || (data.expiryDate is string && data.expiryDate.size() <= 32))
+        && data.wastageCount is number && data.wastageCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data) {
+      return data.keys().hasAll(['name', 'category', 'contactName', 'leadTimeDays', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'category', 'contactName', 'contactPhone', 'leadTimeDays', 'isActive', 'createdAt', 'updatedAt'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.category is string && data.category.size() <= 80
+        && data.contactName is string && data.contactName.size() <= 120
+        && (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 32))
+        && data.leadTimeDays is number && data.leadTimeDays >= 0
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPurchase(data) {
+      return data.keys().hasAll(['poNumber', 'supplierId', 'supplierName', 'itemSummary', 'totalAmount', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['poNumber', 'supplierId', 'supplierName', 'itemSummary', 'totalAmount', 'status', 'createdAt', 'updatedAt'])
+        && data.poNumber is string && data.poNumber.size() >= 1 && data.poNumber.size() <= 40
+        && data.supplierId is string && data.supplierId.size() <= 128
+        && data.supplierName is string && data.supplierName.size() <= 140
+        && data.itemSummary is string && data.itemSummary.size() <= 300
+        && data.totalAmount is number && data.totalAmount >= 0
+        && data.status in ['Ordered', 'Received', 'Cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['title', 'category', 'amount', 'gstAmount', 'date', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'category', 'amount', 'gstAmount', 'date', 'status', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.category in ['Salaries', 'Rent', 'Electricity', 'Marketing', 'Supplier Payment', 'COGS', 'Maintenance']
+        && data.amount is number && data.amount >= 0
+        && data.gstAmount is number && data.gstAmount >= 0
+        && data.date is string && data.date.size() <= 32
+        && data.status in ['Paid', 'Pending']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['orderId', 'orderNumber', 'method', 'amount', 'taxCollected', 'type', 'reconciled', 'createdAt'])
+        && data.keys().hasOnly(['orderId', 'orderNumber', 'method', 'amount', 'taxCollected', 'type', 'reconciled', 'createdAt'])
+        && data.orderId is string && data.orderId.size() >= 1 && data.orderId.size() <= 128
+        && data.orderNumber is string && data.orderNumber.size() <= 40
+        && data.method in ['Cash', 'UPI', 'Card', 'Online Gateway']
+        && data.amount is number && data.amount >= 0
+        && data.taxCollected is number && data.taxCollected >= 0
+        && data.type in ['Charge', 'Refund']
+        && data.reconciled is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFeedback(data) {
+      return data.keys().hasAll(['customerId', 'customerName', 'rating', 'comment', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['customerId', 'customerName', 'rating', 'comment', 'isPublic', 'createdAt'])
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 600
+        && data.isPublic is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLoyaltyTx(data) {
+      return data.keys().hasAll(['customerId', 'points', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['customerId', 'points', 'reason', 'createdAt'])
+        && isValidId(data.customerId)
+        && data.points is number
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 200
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPromotion(data) {
+      return data.keys().hasAll(['title', 'code', 'discountPercent', 'schedule', 'targetSegment', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['title', 'code', 'discountPercent', 'schedule', 'targetSegment', 'isActive', 'createdAt', 'updatedAt'])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 32
+        && data.discountPercent is number && data.discountPercent >= 0 && data.discountPercent <= 100
+        && data.schedule is string && data.schedule.size() <= 120
+        && data.targetSegment in ['All', 'New', 'Regular', 'Premium', 'Inactive']
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUploadedDataset(data) {
+      return data.keys().hasAll(['uploadedBy', 'fileName', 'fileFormat', 'fileSizeBytes', 'rowCount', 'columnCount', 'duplicateCount', 'status', 'createdAt'])
+        && data.keys().hasOnly(['uploadedBy', 'fileName', 'fileFormat', 'fileSizeBytes', 'rowCount', 'columnCount', 'duplicateCount', 'status', 'createdAt'])
+        && isValidId(data.uploadedBy)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.fileFormat in ['CSV', 'XLSX', 'XLS']
+        && data.fileSizeBytes is number && data.fileSizeBytes >= 0
+        && data.rowCount is number && data.rowCount >= 0
+        && data.columnCount is number && data.columnCount >= 0
+        && data.duplicateCount is number && data.duplicateCount >= 0
+        && data.status in ['Profiled', 'Analyzed', 'Failed']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAnalyticsReport(data) {
+      return data.keys().hasAll(['datasetId', 'uploadedBy', 'fileName', 'primaryObjective', 'topAlgorithm', 'executiveSummary', 'createdAt'])
+        && data.keys().hasOnly(['datasetId', 'uploadedBy', 'fileName', 'primaryObjective', 'topAlgorithm', 'executiveSummary', 'createdAt'])
+        && isValidId(data.datasetId)
+        && isValidId(data.uploadedBy)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200
+        && data.primaryObjective is string && data.primaryObjective.size() <= 200
+        && data.topAlgorithm is string && data.topAlgorithm.size() <= 120
+        && data.executiveSummary is string && data.executiveSummary.size() <= 2000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll(['userId', 'title', 'message', 'category', 'isRead', 'createdAt'])
+        && data.keys().hasOnly(['userId', 'title', 'message', 'category', 'isRead', 'createdAt'])
+        && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() <= 500
+        && data.category in ['Order', 'Reservation', 'Inventory', 'Promotion', 'Compliance']
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'action', 'entityType', 'entityId', 'details', 'createdAt'])
+        && isValidId(data.actorUid)
+        && data.action is string && data.action.size() >= 1 && data.action.size() <= 120
+        && data.entityType is string && data.entityType.size() <= 64
+        && data.entityId is string && data.entityId.size() <= 128
+        && data.details is string && data.details.size() <= 500
+        && data.createdAt is timestamp;
+    }
+
+    function isValidVenueSettings(data) {
+      return data.keys().hasAll(['venueName', 'minimumDrinkingAge', 'jurisdiction', 'alcoholServiceStartHour', 'alcoholServiceEndHour', 'foodGstPercent', 'beverageVatPercent', 'serviceChargePercent', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['venueName', 'minimumDrinkingAge', 'jurisdiction', 'alcoholServiceStartHour', 'alcoholServiceEndHour', 'foodGstPercent', 'beverageVatPercent', 'serviceChargePercent', 'isPublic', 'updatedAt'])
+        && data.venueName is string && data.venueName.size() <= 100
+        && data.minimumDrinkingAge is number && data.minimumDrinkingAge >= 18 && data.minimumDrinkingAge <= 25
+        && data.jurisdiction is string && data.jurisdiction.size() <= 100
+        && data.alcoholServiceStartHour is number && data.alcoholServiceStartHour >= 0 && data.alcoholServiceStartHour <= 23
+        && data.alcoholServiceEndHour is number && data.alcoholServiceEndHour >= 0 && data.alcoholServiceEndHour <= 23
+        && data.foodGstPercent is number && data.foodGstPercent >= 0 && data.foodGstPercent <= 50
+        && data.beverageVatPercent is number && data.beverageVatPercent >= 0 && data.beverageVatPercent <= 50
+        && data.serviceChargePercent is number && data.serviceChargePercent >= 0 && data.serviceChargePercent <= 25
+        && data.isPublic is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Users & Isolated Private PII
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isStaffOrAbove());
+      allow list: if isManagerOrAbove() && resource.data.isActive != null;
+      allow create: if isValidId(userId) && isVerified()
+        && isValidUserAccount(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId) && (incoming().role == 'CUSTOMER' || (isBootstrappedAdmin() && incoming().role == 'SUPER_ADMIN')))
+          || isSuperAdmin()
+        );
+      allow update: if isValidId(userId) && isVerified()
+        && isValidUserAccount(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isSuperAdmin()
+          || (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().loyaltyPoints == existing().loyaltyPoints
+            && incoming().membershipLevel == existing().membershipLevel
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'ageVerified', 'birthYear', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isSuperAdmin();
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isSuperAdmin());
+        allow list: if false;
+        allow create: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && (isOwner(userId) || isSuperAdmin())
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == userId
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(docId) && docId == 'info'
+          && (isOwner(userId) || isSuperAdmin())
+          && isValidUserPrivateInfo(incoming())
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'address', 'dob', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(docId) && isSuperAdmin();
+      }
+    }
+
+    // 2. Customers (CRM)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isOwner(customerId) || isManagerOrAbove());
+      allow list: if isManagerOrAbove() && resource.data.uid != null;
+      allow create: if isValidId(customerId) && isVerified()
+        && isValidCustomerProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && ((isOwner(customerId) && incoming().uid == request.auth.uid && incoming().loyaltyPoints == 0 && incoming().visitCount == 0 && incoming().totalSpend == 0) || isManagerOrAbove());
+      allow update: if isValidId(customerId) && isVerified()
+        && isValidCustomerProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isOwner(customerId) && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferences', 'updatedAt']))
+        );
+      allow delete: if isValidId(customerId) && isSuperAdmin();
+    }
+
+    // 3. Employees
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.employeeId != null;
+      allow create: if isValidId(employeeId) && isManagerOrAbove()
+        && isValidEmployee(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(employeeId) && isManagerOrAbove()
+        && isValidEmployee(incoming())
+        && incoming().employeeId == existing().employeeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(employeeId) && isSuperAdmin();
+    }
+
+    // 4. Categories, Beverages, Food Items, Products (Catalog)
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(categoryId) && isManagerOrAbove() && isValidCategory(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(categoryId) && isManagerOrAbove() && isValidCategory(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(categoryId) && isSuperAdmin();
+    }
+
+    match /beverages/{beverageId} {
+      allow get: if isValidId(beverageId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(beverageId) && isManagerOrAbove() && isValidBeverage(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(beverageId) && isValidBeverage(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'available', 'updatedAt']))
+        );
+      allow delete: if isValidId(beverageId) && isSuperAdmin();
+    }
+
+    match /food_items/{foodId} {
+      allow get: if isValidId(foodId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(foodId) && isManagerOrAbove() && isValidFoodItem(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(foodId) && isValidFoodItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['stockQuantity', 'available', 'updatedAt']))
+        );
+      allow delete: if isValidId(foodId) && isSuperAdmin();
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(productId) && isManagerOrAbove() && isValidProduct(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(productId) && isManagerOrAbove() && isValidProduct(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(productId) && isSuperAdmin();
+    }
+
+    // 5. Orders & Order Items
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && isVerified() && (existing().customerId == request.auth.uid || isStaffOrAbove());
+      allow list: if isVerified() && (resource.data.customerId == request.auth.uid || isStaffOrAbove());
+      allow create: if isValidId(orderId) && isVerified()
+        && isValidOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!incoming().containsAlcohol || incoming().ageVerified == true)
+        && (
+          isStaffOrAbove()
+          || (incoming().customerId == request.auth.uid && incoming().status == 'Placed' && incoming().paymentStatus == 'Pending')
+        );
+      allow update: if isValidId(orderId) && isVerified()
+        && isValidOrder(incoming())
+        && incoming().orderNumber == existing().orderNumber
+        && incoming().customerId == existing().customerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && !(existing().status in ['Completed', 'Cancelled', 'Refunded']) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentStatus', 'notes', 'updatedAt']))
+          || (existing().customerId == request.auth.uid && existing().status == 'Placed' && incoming().status == 'Cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(orderId) && isSuperAdmin();
+    }
+
+    match /order_items/{orderItemId} {
+      allow get: if isValidId(orderItemId) && isVerified() && (existing().customerId == request.auth.uid || isStaffOrAbove());
+      allow list: if isVerified() && (resource.data.customerId == request.auth.uid || isStaffOrAbove());
+      allow create: if isValidId(orderItemId) && isVerified()
+        && isValidOrderItem(incoming())
+        && incoming().createdAt == request.time
+        && (isStaffOrAbove() || incoming().customerId == request.auth.uid)
+        && (exists(/databases/$(database)/documents/orders/$(incoming().orderId)) || existsAfter(/databases/$(database)/documents/orders/$(incoming().orderId)));
+      allow update: if false;
+      allow delete: if isValidId(orderItemId) && isSuperAdmin();
+    }
+
+    // 6. Tables & Reservations
+    match /tables/{tableId} {
+      allow get: if isValidId(tableId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(tableId) && isManagerOrAbove() && isValidTable(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(tableId) && isValidTable(incoming())
+        && incoming().tableCode == existing().tableCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(tableId) && isSuperAdmin();
+    }
+
+    match /reservations/{reservationId} {
+      allow get: if isValidId(reservationId) && isVerified() && (existing().customerId == request.auth.uid || isStaffOrAbove());
+      allow list: if isVerified() && (resource.data.customerId == request.auth.uid || isStaffOrAbove());
+      allow create: if isValidId(reservationId) && isVerified()
+        && isValidReservation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/tables/$(incoming().tableId))
+        && (isStaffOrAbove() || (incoming().customerId == request.auth.uid && incoming().status == 'Confirmed'));
+      allow update: if isValidId(reservationId) && isVerified()
+        && isValidReservation(incoming())
+        && incoming().customerId == existing().customerId
+        && incoming().tableId == existing().tableId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && !(existing().status in ['Completed', 'Cancelled']) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+          || (existing().customerId == request.auth.uid && existing().status == 'Confirmed' && incoming().status == 'Cancelled' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(reservationId) && isSuperAdmin();
+    }
+
+    // 7. Events
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(eventId) && isManagerOrAbove() && isValidEvent(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) && isValidEvent(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isVerified() && existing().isActive == true && incoming().bookedCount == existing().bookedCount + 1 && incoming().bookedCount <= existing().capacity && incoming().diff(existing()).affectedKeys().hasOnly(['bookedCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(eventId) && isSuperAdmin();
+    }
+
+    // 8. Inventory, Suppliers, Purchases
+    match /inventory/{inventoryId} {
+      allow get: if isValidId(inventoryId) && isStaffOrAbove();
+      allow list: if isStaffOrAbove() && resource.data.sku != null;
+      allow create: if isValidId(inventoryId) && isManagerOrAbove() && isValidInventory(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(inventoryId) && isValidInventory(incoming())
+        && incoming().sku == existing().sku
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isManagerOrAbove()
+          || (isStaffOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'wastageCount', 'updatedAt']))
+        );
+      allow delete: if isValidId(inventoryId) && isSuperAdmin();
+    }
+
+    match /suppliers/{supplierId} {
+      allow get: if isValidId(supplierId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.name != null;
+      allow create: if isValidId(supplierId) && isManagerOrAbove() && isValidSupplier(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(supplierId) && isManagerOrAbove() && isValidSupplier(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(supplierId) && isSuperAdmin();
+    }
+
+    match /purchases/{purchaseId} {
+      allow get: if isValidId(purchaseId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.poNumber != null;
+      allow create: if isValidId(purchaseId) && isManagerOrAbove() && isValidPurchase(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(purchaseId) && isManagerOrAbove() && isValidPurchase(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(purchaseId) && isSuperAdmin();
+    }
+
+    // 9. Finance: Expenses & Payments
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.title != null;
+      allow create: if isValidId(expenseId) && isManagerOrAbove() && isValidExpense(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(expenseId) && isManagerOrAbove() && isValidExpense(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(expenseId) && isSuperAdmin();
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.orderId != null;
+      allow create: if isValidId(paymentId) && isStaffOrAbove() && isValidPayment(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(paymentId) && isManagerOrAbove() && isValidPayment(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['reconciled']);
+      allow delete: if false;
+    }
+
+    // 10. Feedback, Loyalty Points, Promotions
+    match /feedback/{feedbackId} {
+      allow get: if isValidId(feedbackId) && ((resource != null && resource.data.isPublic == true) || (isVerified() && (existing().customerId == request.auth.uid || isStaffOrAbove())));
+      allow list: if resource.data.isPublic == true || (isVerified() && (resource.data.customerId == request.auth.uid || isStaffOrAbove()));
+      allow create: if isValidId(feedbackId) && isVerified() && isValidFeedback(incoming()) && incoming().customerId == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if isValidId(feedbackId) && isManagerOrAbove() && isValidFeedback(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['isPublic']);
+      allow delete: if isValidId(feedbackId) && isSuperAdmin();
+    }
+
+    match /loyalty_points/{loyaltyId} {
+      allow get: if isValidId(loyaltyId) && isVerified() && (existing().customerId == request.auth.uid || isManagerOrAbove());
+      allow list: if isVerified() && (resource.data.customerId == request.auth.uid || isManagerOrAbove());
+      allow create: if isValidId(loyaltyId) && isStaffOrAbove() && isValidLoyaltyTx(incoming()) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /promotions/{promotionId} {
+      allow get: if isValidId(promotionId) && ((resource != null && resource.data.isActive == true) || isStaffOrAbove());
+      allow list: if resource.data.isActive == true || isStaffOrAbove();
+      allow create: if isValidId(promotionId) && isManagerOrAbove() && isValidPromotion(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(promotionId) && isManagerOrAbove() && isValidPromotion(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(promotionId) && isSuperAdmin();
+    }
+
+    // 11. AI Business Intelligence: Datasets & Reports
+    match /uploaded_datasets/{datasetId} {
+      allow get: if isValidId(datasetId) && isVerified() && (existing().uploadedBy == request.auth.uid || isManagerOrAbove());
+      allow list: if isVerified() && (resource.data.uploadedBy == request.auth.uid || isManagerOrAbove());
+      allow create: if isValidId(datasetId) && isVerified()
+        && isValidUploadedDataset(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(datasetId) && isVerified()
+        && isValidUploadedDataset(incoming())
+        && incoming().uploadedBy == existing().uploadedBy
+        && incoming().createdAt == existing().createdAt
+        && (existing().uploadedBy == request.auth.uid || isManagerOrAbove())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+      allow delete: if isValidId(datasetId) && isVerified() && (existing().uploadedBy == request.auth.uid || isSuperAdmin());
+    }
+
+    match /analytics_reports/{reportId} {
+      allow get: if isValidId(reportId) && isVerified() && (existing().uploadedBy == request.auth.uid || isManagerOrAbove());
+      allow list: if isVerified() && (resource.data.uploadedBy == request.auth.uid || isManagerOrAbove());
+      allow create: if isValidId(reportId) && isVerified()
+        && isValidAnalyticsReport(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(reportId) && isVerified() && (existing().uploadedBy == request.auth.uid || isSuperAdmin());
+    }
+
+    // 12. Notifications & Audit Logs & Venue Settings
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && isVerified() && (existing().userId == request.auth.uid || isStaffOrAbove());
+      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isStaffOrAbove());
+      allow create: if isValidId(notificationId) && isVerified()
+        && isValidNotification(incoming())
+        && incoming().createdAt == request.time
+        && (isStaffOrAbove() || incoming().userId == request.auth.uid);
+      allow update: if isValidId(notificationId) && isVerified()
+        && isValidNotification(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && (existing().userId == request.auth.uid || isStaffOrAbove())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+      allow delete: if isValidId(notificationId) && isVerified() && (existing().userId == request.auth.uid || isSuperAdmin());
+    }
+
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isManagerOrAbove();
+      allow list: if isManagerOrAbove() && resource.data.actorUid != null;
+      allow create: if isValidId(logId) && isVerified()
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /venue_settings/{settingId} {
+      allow get: if isValidId(settingId) && ((resource != null && resource.data.isPublic == true) || isStaffOrAbove());
+      allow list: if resource.data.isPublic == true || isStaffOrAbove();
+      allow create: if isValidId(settingId) && isSuperAdmin() && isValidVenueSettings(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isSuperAdmin() && isValidVenueSettings(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection' && isSignedIn();
+    }
+  }
+}
